@@ -2495,8 +2495,9 @@ window.__PDFJS_WORKER_URL='pdf.worker.min.js';window.__TESS_WORKER_URL='ocr-work
           }
           if (rest.length) {
             var ap = await sheetCall('append_values', { range: CFG.log + '!A1', values: rest });
-            var m = findText(ap, /![A-Z]+(\d+):[A-Z]+(\d+)/);
-            if (m) for (var q = +m[1]; q <= +m[2]; q++) rowsUsed.push(q);
+            var ur = ap && ap.updates && ap.updates.updatedRange, m = ur ? /![A-Z]+(\d+):[A-Z]+(\d+)/.exec(ur) : null;
+            if (!m && ap && !ap.tableRange) m = findText(ap, /![A-Z]+(\d+):[A-Z]+(\d+)/);
+            if (m && +m[2] - +m[1] < rest.length + 2) for (var q = +m[1]; q <= +m[2]; q++) rowsUsed.push(q);
           }
           msg.textContent = 'Posted ' + allRows.length + (allRows.length > 1 ? ' rows' : ' row') + ' to the sheet' + (rowsUsed.length ? (rowsUsed.length === 1 ? ' (row ' + rowsUsed[0] + ')' : ' (rows ' + rowsUsed.join(', ') + ')') : '') + '.';
           go.textContent = 'Posted'; cb.textContent = '✓ Posted'; cb.classList.add('posted'); cb.disabled = true; form.hidden = true;
