@@ -349,23 +349,28 @@ window.__PDFJS_WORKER_URL='pdf.worker.min.js';window.__TESS_WORKER_URL='ocr-work
       return (str.match(NUM) || []).map(function (t) { var neg = /^\(/.test(t) || /^-/.test(t); var v = parseFloat(t.replace(/[^\d.]/g, '')); return neg ? -v : v; });
     }
     function onlyNums(str) { return str.replace(NUM, '').replace(/\s+/g, '') === '' && (str.match(NUM) || []).length >= 2; }
+    var lastRaw = '';
+    function dashes(str) { return (str.replace(NUM, ' ').match(/(?:^|\s)-(?=\s|$)/g) || []).length; }
     function row(re) {
+      lastRaw = '';
       for (var k = 0; k < flat.length; k++) {
         if (re.test(flat[k])) {
           var same = toVals(flat[k].replace(re, ''));
-          if (same.length) return same;
-          if (k > 0 && onlyNums(flat[k - 1])) return toVals(flat[k - 1]);
-          if (k + 1 < flat.length && onlyNums(flat[k + 1])) return toVals(flat[k + 1]);
+          if (same.length) { lastRaw = flat[k].replace(re, ''); return same; }
+          if (k > 0 && onlyNums(flat[k - 1])) { lastRaw = flat[k - 1]; return toVals(flat[k - 1]); }
+          if (k + 1 < flat.length && onlyNums(flat[k + 1])) { lastRaw = flat[k + 1]; return toVals(flat[k + 1]); }
         }
       }
       return null;
     }
-    var nw = row(/^Net Worth\b[^\d(-]*/i), pat = row(/^Profit\s*\/?\s*\(?loss\)?\s*After Tax\b(?!\s*\(RM\))/i);
+    var nw = row(/^Net Worth\b[^\d(-]*/i), nwCols = nw ? nw.length + dashes(lastRaw) : 0;
+    var pat = row(/^Profit\s*\/?\s*\(?loss\)?\s*After Tax\b(?!\s*\(RM\))/i), patCols = pat ? pat.length + dashes(lastRaw) : 0;
     var ta = row(/^Total Assets\b(?!\s*\(RM\))/i), tl = row(/^Total Liabilities\b/i);
     if (nw && nw.length) out.netWorth = nw[0];
     if (pat && pat.length) out.profit = pat[0];
     if (out.netWorth != null && ta && tl && ta.length && tl.length && Math.abs(out.netWorth - (ta[0] - tl[0])) > Math.max(1000, Math.abs(out.netWorth) * 0.02)) out.warn.push('Net worth may be misread: it does not match total assets less total liabilities.');
-    if ((nw && nw.length !== ys.length) || (pat && pat.length !== ys.length)) out.warn.push('The financial figures may be incomplete: some columns were not read.');
+    var hdrCols = ys.length + dashes(flat[hi].replace(new RegExp(DATE, 'g'), ' '));
+    if ((nw && nwCols !== hdrCols) || (pat && patCols !== hdrCols)) out.warn.push('The financial figures may be incomplete: some columns were not read.');
     return out;
   }
 
@@ -2474,9 +2479,26 @@ window.__PDFJS_WORKER_URL='pdf.worker.min.js';window.__TESS_WORKER_URL='ocr-work
             for (var hi = 0; hi < hr[0].length; hi++) { var hv = String(hr[0][hi] || '').trim().toUpperCase(); if (!hv) break; hdr.push(hv); }
           }
           var allRows = chosen().map(function(x){ curOn = x.on; curType = x.typeVal; return hdr.map(function(h){ return valueFor(h); }); });
-          var ap = await sheetCall('append_values', { range: CFG.log + '!A1', values: allRows });
-          var m = findText(ap, /![A-Z]+(\d+):[A-Z]+(\d+)/);
-          msg.textContent = 'Posted ' + allRows.length + (allRows.length > 1 ? ' rows' : ' row') + ' to the sheet' + (m ? (m[1] === m[2] ? ' (row ' + m[1] + ')' : ' (rows ' + m[1] + ' to ' + m[2] + ')') : '') + '.';
+          // fill any empty rows left inside the listing first (e.g. a row whose contents were deleted), then append the rest
+          var colL = function(n){ var t = ''; while (n > 0) { var r = (n - 1) % 26; t = String.fromCharCode(65 + r) + t; n = Math.floor((n - 1) / 26); } return t; };
+          var lastC = colL(Math.max(hdr.length, 2));
+          var gp = await sheetCall('get_values', { range: CFG.log + '!A1:' + lastC + '5000' });
+          var gv = findValues(gp) || [], lastIdx = 0, gaps = [];
+          function hasData(r){ for (var c = 1; c < (r || []).length; c++) if (String(r[c] == null ? '' : r[c]).trim()) return true; return false; }
+          for (var gi = 1; gi < gv.length; gi++) if (hasData(gv[gi])) lastIdx = gi;
+          for (var gj = 1; gj < lastIdx; gj++) if (!hasData(gv[gj])) gaps.push(gj + 1);
+          var rowsUsed = [], rest = allRows.slice();
+          while (rest.length && gaps.length) {
+            var rn = gaps.shift();
+            await sheetCall('update_values', { range: CFG.log + '!A' + rn + ':' + lastC + rn, values: [rest.shift()] });
+            rowsUsed.push(rn);
+          }
+          if (rest.length) {
+            var ap = await sheetCall('append_values', { range: CFG.log + '!A1', values: rest });
+            var m = findText(ap, /![A-Z]+(\d+):[A-Z]+(\d+)/);
+            if (m) for (var q = +m[1]; q <= +m[2]; q++) rowsUsed.push(q);
+          }
+          msg.textContent = 'Posted ' + allRows.length + (allRows.length > 1 ? ' rows' : ' row') + ' to the sheet' + (rowsUsed.length ? (rowsUsed.length === 1 ? ' (row ' + rowsUsed[0] + ')' : ' (rows ' + rowsUsed.join(', ') + ')') : '') + '.';
           go.textContent = 'Posted'; cb.textContent = '✓ Posted'; cb.classList.add('posted'); cb.disabled = true; form.hidden = true;
           posted.textContent = ''; posted.hidden = false;
           posted.appendChild(el('span', null, '✓ ' + msg.textContent));
